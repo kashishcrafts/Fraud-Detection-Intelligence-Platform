@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
+import pandas as pd
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import (
@@ -90,6 +91,11 @@ def _require_valid_feature_count(features: list[float]) -> None:
         )
 
 
+def _to_feature_frame(batch: list[list[float]]) -> pd.DataFrame:
+    """Build a DataFrame with the column names the model was fitted on."""
+    return pd.DataFrame(batch, columns=model.feature_names_in_)
+
+
 @app.get("/")
 def home():
     return {"message": "Fraud Detection Intelligence Platform API Running"}
@@ -137,8 +143,9 @@ def predict(transaction: Transaction, authorization: str | None = Header(default
     username = _authorized_username(authorization)
     _require_valid_feature_count(transaction.features)
 
-    prediction = int(model.predict([transaction.features])[0])
-    fraud_probability = float(model.predict_proba([transaction.features])[0][1])
+    feature_frame = _to_feature_frame([transaction.features])
+    prediction = int(model.predict(feature_frame)[0])
+    fraud_probability = float(model.predict_proba(feature_frame)[0][1])
 
     stmt = insert(predictions_table).values(
         prediction=prediction,
@@ -160,11 +167,15 @@ def predict(transaction: Transaction, authorization: str | None = Header(default
 def predict_batch(data: BatchTransactions, authorization: str | None = Header(default=None)):
     _authorized_username(authorization)
 
+    if not data.transactions:
+        raise HTTPException(status_code=422, detail="No transactions provided")
+
     for transaction in data.transactions:
         _require_valid_feature_count(transaction)
 
-    predictions = model.predict(data.transactions)
-    fraud_probabilities = model.predict_proba(data.transactions)[:, 1]
+    feature_frame = _to_feature_frame(data.transactions)
+    predictions = model.predict(feature_frame)
+    fraud_probabilities = model.predict_proba(feature_frame)[:, 1]
 
     return {
         "predictions": predictions.tolist(),
