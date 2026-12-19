@@ -1,40 +1,35 @@
-from fastapi import FastAPI, Header
-from backend.auth import router as auth_router
+from datetime import datetime, timezone
+from pathlib import Path
+
 import joblib
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import (
-    MetaData,
-    Table,
     Column,
-    Integer,
-    Float,
     DateTime,
+    Float,
+    Integer,
+    MetaData,
     String,
+    Table,
     insert,
-    select
+    select,
 )
-from datetime import datetime
-
-from database.db import engine
+from sqlalchemy.exc import IntegrityError
 
 from backend.auth import (
+    create_access_token,
     hash_password,
     verify_password,
-    create_access_token,
-    verify_token
+    verify_token,
 )
+from database.db import engine
 
-app = FastAPI()
+app = FastAPI(title="Fraud Detection Intelligence Platform")
 
-# ==========================
-# Load ML Model
-# ==========================
-
-model = joblib.load("models/random_forest.pkl")
-
-# ==========================
-# Database Tables
-# ==========================
+# Resolve relative to this file so the app works regardless of the launch directory.
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "random_forest.pkl"
+model = joblib.load(MODEL_PATH)
 
 metadata = MetaData()
 
@@ -45,7 +40,7 @@ predictions_table = Table(
     Column("prediction", Integer, nullable=False),
     Column("fraud_probability", Float),
     Column("username", String(100)),
-    Column("created_at", DateTime, default=datetime.utcnow)
+    Column("created_at", DateTime, default=datetime.now(timezone.utc)),
 )
 
 users_table = Table(
@@ -53,14 +48,11 @@ users_table = Table(
     metadata,
     Column("id", Integer, primary_key=True),
     Column("username", String(100), unique=True, nullable=False),
-    Column("password", String(255), nullable=False)
+    Column("password", String(255), nullable=False),
 )
 
 metadata.create_all(engine)
 
-# ==========================
-# Request Schemas
-# ==========================
 
 class Transaction(BaseModel):
     features: list[float]
@@ -80,225 +72,114 @@ class LoginRequest(BaseModel):
     password: str
 
 
-# ==========================
-# Home
-# ==========================
+def _authorized_username(authorization: str | None) -> str:
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Authorization header missing")
+    token = authorization.removeprefix("Bearer ").strip()
+    username = verify_token(token)
+    if not username:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return username
+
+
+def _require_valid_feature_count(features: list[float]) -> None:
+    if len(features) != model.n_features_in_:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Expected {model.n_features_in_} features, got {len(features)}",
+        )
+
 
 @app.get("/")
 def home():
-    return {
-        "message": "Fraud Detection Intelligence Platform API Running"
-    }
+    return {"message": "Fraud Detection Intelligence Platform API Running"}
 
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy"
-    }
+    try:
+        with engine.connect():
+            pass
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return {"status": "ok", "database": "connected"}
 
-
-# ==========================
-# Register
-# ==========================
 
 @app.post("/register")
 def register(user: RegisterRequest):
-
     hashed_password = hash_password(user.password)
+    stmt = insert(users_table).values(username=user.username, password=hashed_password)
+    try:
+        with engine.connect() as conn:
+            conn.execute(stmt)
+            conn.commit()
+    except IntegrityError:
+        raise HTTPException(status_code=400, detail="Username already taken")
+    return {"message": "User registered successfully"}
 
-    stmt = insert(users_table).values(
-        username=user.username,
-        password=hashed_password
-    )
-
-    with engine.connect() as conn:
-        conn.execute(stmt)
-        conn.commit()
-
-    return {
-        "message": "User registered successfully"
-    }
-
-
-# ==========================
-# Login
-# ==========================
 
 @app.post("/login")
 def login(user: LoginRequest):
-
     with engine.connect() as conn:
+        row = conn.execute(
+            select(users_table).where(users_table.c.username == user.username)
+        ).fetchone()
 
-        result = conn.execute(
-            select(users_table).where(
-                users_table.c.username == user.username
-            )
-        )
+    if row is None or not verify_password(user.password, row.password):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
 
-        db_user = result.fetchone()
+    token = create_access_token({"sub": user.username})
+    return {"access_token": token, "token_type": "bearer"}
 
-    if not db_user:
-        return {
-            "error": "Invalid username"
-        }
-
-    if not verify_password(
-        user.password,
-        db_user.password
-    ):
-        return {
-            "error": "Invalid password"
-        }
-
-    token = create_access_token(
-        {
-            "sub": user.username
-        }
-    )
-
-    return {
-        "access_token": token,
-        "token_type": "bearer"
-    }
-
-
-# ==========================
-# Single Prediction
-# ==========================
 
 @app.post("/predict")
-def predict(
-    transaction: Transaction,
-    authorization: str = Header(None)
-):
+def predict(transaction: Transaction, authorization: str | None = Header(default=None)):
+    username = _authorized_username(authorization)
+    _require_valid_feature_count(transaction.features)
 
-    if not authorization:
-        return {
-            "error": "Authorization token required"
-        }
-
-    token = authorization.replace(
-        "Bearer ",
-        ""
-    )
-
-    username = verify_token(token)
-
-    if not username:
-        return {
-            "error": "Invalid token"
-        }
-
-    prediction = model.predict(
-        [transaction.features]
-    )
-
-    probability = model.predict_proba(
-        [transaction.features]
-    )
-
-    fraud_probability = float(
-        probability[0][1]
-    )
+    prediction = int(model.predict([transaction.features])[0])
+    fraud_probability = float(model.predict_proba([transaction.features])[0][1])
 
     stmt = insert(predictions_table).values(
-        prediction=int(prediction[0]),
+        prediction=prediction,
         fraud_probability=fraud_probability,
-        username=username
+        username=username,
     )
-
     with engine.connect() as conn:
         conn.execute(stmt)
         conn.commit()
 
+    # Probabilities are stored and returned as 0..1 fractions.
     return {
-        "prediction": int(prediction[0]),
-        "fraud_probability": round(
-            fraud_probability * 100,
-            2
-        )
+        "prediction": prediction,
+        "fraud_probability": round(fraud_probability, 4),
     }
 
 
-# ==========================
-# Batch Prediction
-# ==========================
-
 @app.post("/predict-batch")
-def predict_batch(
-    data: BatchTransactions,
-    authorization: str = Header(None)
-):
+def predict_batch(data: BatchTransactions, authorization: str | None = Header(default=None)):
+    _authorized_username(authorization)
 
-    if not authorization:
-        return {
-            "error": "Authorization token required"
-        }
+    for transaction in data.transactions:
+        _require_valid_feature_count(transaction)
 
-    token = authorization.replace(
-        "Bearer ",
-        ""
-    )
-
-    username = verify_token(token)
-
-    if not username:
-        return {
-            "error": "Invalid token"
-        }
-
-    predictions = model.predict(
-        data.transactions
-    )
-
-    fraud_probabilities = model.predict_proba(
-        data.transactions
-    )[:, 1]
+    predictions = model.predict(data.transactions)
+    fraud_probabilities = model.predict_proba(data.transactions)[:, 1]
 
     return {
         "predictions": predictions.tolist(),
-        "fraud_probabilities": fraud_probabilities.tolist()
+        "fraud_probabilities": [round(p, 4) for p in fraud_probabilities.tolist()],
     }
 
 
-# ==========================
-# Prediction History
-# ==========================
-
 @app.get("/predictions")
-def get_predictions(
-    authorization: str = Header(None)
-):
-
-    if not authorization:
-        return {
-            "error": "Authorization token required"
-        }
-
-    token = authorization.replace(
-        "Bearer ",
-        ""
-    )
-
-    username = verify_token(token)
-
-    if not username:
-        return {
-            "error": "Invalid token"
-        }
+def get_predictions(authorization: str | None = Header(default=None)):
+    username = _authorized_username(authorization)
 
     with engine.connect() as conn:
-
         result = conn.execute(
-            select(predictions_table).where(
-                predictions_table.c.username == username
-            )
+            select(predictions_table).where(predictions_table.c.username == username)
         )
+        rows = [dict(row._mapping) for row in result]
 
-        data = [
-            dict(row._mapping)
-            for row in result
-        ]
-
-    return data
+    return rows
