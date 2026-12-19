@@ -1,20 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
 venv/
-**pycache**/
-*.pyc
+
+# Notebooks
 .ipynb_checkpoints/
 
+# Secrets and local configuration
+.env
+.env.*
+
+# Local data
+data/raw/
+*.csv
 postgres_data/
 *.db
 
-.env
-
-.DS_Store
-
-models/*.pkl
-
+# Editors and OS
 .idea/
 .vscode/
-
-data/raw/
-*.csv
-__pycache__/
+.DS_Store
