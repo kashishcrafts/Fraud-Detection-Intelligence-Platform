@@ -1,5 +1,5 @@
 fastapi
-uvicorn
+uvicorn[standard]
 streamlit
 pandas
 numpy
@@ -14,16 +14,4 @@ python-dotenv
 plotly
 python-jose[cryptography]
 passlib[bcrypt]
-bcrypt==4.0.1
-fastapi
-uvicorn
-streamlit
-pandas
-numpy
-scikit-learn
-joblib
-matplotlib
-sqlalchemy
-psycopg2-binary
-requests
-python-multipart
+bcrypt>=4.0.1
