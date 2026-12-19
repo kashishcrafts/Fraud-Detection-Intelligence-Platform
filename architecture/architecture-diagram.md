@@ -83,6 +83,3 @@ Docker Architecture
 7. Streamlit displays analytics dashboard.
 8. User downloads prediction results.
 9. History endpoint retrieves previous predictions.
-
-```
-```
