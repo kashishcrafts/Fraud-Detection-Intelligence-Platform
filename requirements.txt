@@ -3,7 +3,9 @@ uvicorn[standard]
 streamlit
 pandas
 numpy
-scikit-learn
+# Pin to the version that produced models/random_forest.pkl; newer releases
+# cannot unpickle the saved trees.
+scikit-learn==1.7.2
 joblib
 matplotlib
 sqlalchemy
