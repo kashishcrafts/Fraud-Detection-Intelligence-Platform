@@ -1,6 +1,6 @@
 # Fraud Detection Intelligence Platform
 
-Live demo (Streamlit Community Cloud, standalone model demo): `https://<your-app>.streamlit.app` — replace with the deployed URL. Run `demo.py` for the no-backend model demo; `app.py` is the full platform UI that requires the FastAPI backend.
+Live demo (Streamlit Community Cloud, standalone model demo): https://fraud-detection-intelligence-platform.streamlit.app/ — run `demo.py` for the no-backend model demo; `app.py` is the full platform UI that requires the FastAPI backend.
 
 A fraud detection demo built around a Random Forest classifier. Users create an account, log in, upload a CSV of transactions, and get a fraud probability for each row. Every prediction is saved to PostgreSQL, so you can review history later.
 
